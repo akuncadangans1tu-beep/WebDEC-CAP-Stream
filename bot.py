@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """BMKG -> SAME/EAS audio stream (TIDAK RESMI).
 Poll data BMKG, ubah jadi suara + nada SAME, push ke Icecast sebagai MP3.
-Jalankan: ICECAST_URL=icecast://source:PASS@127.0.0.1:8000/bmkg.mp3 python bot.py
-Cek decode tanpa server: python bot.py --test  (putar test.wav, pakai tab Microphone WebDEC)
+Env: ICECAST_URL (wajib), TEST_ON_START=1 (opsional, alert uji sekali saat start).
 """
 import asyncio, json, math, os, queue, struct, subprocess, sys, tempfile, threading, time, wave
 import xml.etree.ElementTree as ET
@@ -146,10 +145,17 @@ def main():
                           "Gempa magnitudo 6,0 dirasakan di wilayah uji. Tidak berpotensi tsunami.", "EQW")
         with wave.open("test.wav", "wb") as w:
             w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(pcm)
-        print("test.wav siap. Putar file ini, pakai tab Microphone di WebDEC untuk cek decode.")
+        print("test.wav siap.")
         return
     threading.Thread(target=poll_gempa, daemon=True).start()
     threading.Thread(target=poll_cap, daemon=True).start()
+    if os.environ.get("TEST_ON_START") == "1":
+        try:
+            Q.put_nowait(build_alert("Peringatan uji. Siaran tidak resmi berbasis data B M K G. "
+                                     "Gempa magnitudo 6,0 dirasakan di wilayah uji. "
+                                     "Tidak berpotensi tsunami.", "EQW"))
+        except queue.Full:
+            pass
     ff = start_ff()
     chunk = silence(0.2)
     while True:
