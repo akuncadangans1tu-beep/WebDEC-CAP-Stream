@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>BMKG relay (tidak resmi)</title>
+<body style="font-family:sans-serif;background:#111;color:#eee;padding:2rem">
+<h1>BMKG EAS relay &mdash; TIDAK RESMI</h1>
+<p>Sumber data BMKG. Siaran hobby, latensi orde menit. Bukan peringatan resmi.</p>
+<button id="b">Mulai dengar</button> <span id="s">idle</span><br><br>
+<audio id="a" controls></audio>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+<script>
+const a = document.getElementById('a'), s = document.getElementById('s');
+document.getElementById('b').onclick = () => {
+  if (window.Hls && Hls.isSupported()) {
+    const h = new Hls({liveSyncDuration: 18});
+    h.loadSource('stream.m3u8'); h.attachMedia(a);
+    h.on(Hls.Events.MANIFEST_PARSED, () => a.play());
+    h.on(Hls.Events.ERROR, (e, d) => { s.textContent = 'error: ' + d.type; if (d.fatal) h.startLoad(); });
+  } else if (a.canPlayType('application/vnd.apple.mpegurl')) {
+    a.src = 'stream.m3u8'; a.play();
+  }
+  s.textContent = 'playing';
+};
+</script>
