@@ -1,11 +1,18 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>BMKG relay (tidak resmi)</title>
-<body style="font-family:sans-serif;background:#111;color:#eee;padding:2rem">
+<body style="font-family:sans-serif;background:#111;color:#eee;padding:2rem;max-width:60rem;margin:auto">
 <h1>BMKG EAS relay &mdash; TIDAK RESMI</h1>
-<p>Sumber data BMKG. Siaran hobby, latensi orde menit. Bukan peringatan resmi.</p>
+<p>Sumber data BMKG (gempa + CAP nowcast seluruh Indonesia). Siaran hobby, latensi orde menit. Bukan peringatan resmi.</p>
 <button id="b">Mulai dengar</button> <span id="s">idle</span><br><br>
 <audio id="a" controls></audio>
+<section id="panel" style="margin-top:1.5rem;border:1px solid #444;border-radius:8px;padding:1rem;background:#1a1a1a">
+  <h2 style="margin:0 0 .5rem">Alert terakhir (teks CAP Indonesia)</h2>
+  <div id="mhead" style="color:#f66;font-weight:bold">belum ada alert sejak stream hidup</div>
+  <div id="mtime" style="color:#888;font-size:.85rem;margin:.3rem 0"></div>
+  <p id="mtext" style="white-space:pre-wrap"></p>
+  <div id="mareas" style="color:#9cf;font-size:.9rem"></div>
+</section>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
 <script>
 const a = document.getElementById('a'), s = document.getElementById('s');
@@ -20,4 +27,17 @@ document.getElementById('b').onclick = () => {
   }
   s.textContent = 'playing';
 };
+async function refreshMeta() {
+  try {
+    const r = await fetch('meta.json?t=' + Date.now());
+    if (!r.ok) return;
+    const m = await r.json();
+    document.getElementById('mhead').textContent = m.headline || m.eee;
+    document.getElementById('mtime').textContent = 'terbit (UTC): ' + (m.ts || '-') + ' | kode SAME: ' + m.eee;
+    document.getElementById('mtext').textContent = m.text || '';
+    document.getElementById('mareas').textContent = (m.areas && m.areas.length)
+      ? 'Wilayah: ' + m.areas.join(' • ') : '';
+  } catch (e) {}
+}
+refreshMeta(); setInterval(refreshMeta, 30000);
 </script>
