@@ -32,6 +32,8 @@ jobs:
             git -C live remote add origin "$URL"
           }
       - run: python gen_hls.py
+      - name: Sediakan index.html supaya root Pages tidak 404
+        run: cp player.html live/index.html
       - name: Push branch live
         run: |
           cd live
