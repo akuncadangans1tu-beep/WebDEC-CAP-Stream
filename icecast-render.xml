@@ -1,0 +1,32 @@
+<icecast>
+  <location>Indonesia</location>
+  <admin>admin@localhost</admin>
+  <limits>
+    <clients>100</clients><sources>2</sources>
+    <queue-size>524288</queue-size>
+    <client-timeout>30</client-timeout>
+    <header-timeout>15</header-timeout>
+    <source-timeout>10</source-timeout>
+    <burst-on-connect>1</burst-on-connect>
+    <burst-size>65535</burst-size>
+  </limits>
+  <authentication>
+    <source-password>sumberKu123</source-password>
+    <relay-password>relayKu123</relay-password>
+    <admin-user>admin</admin-user>
+    <admin-password>adminKu123</admin-password>
+  </authentication>
+  <hostname>localhost</hostname>
+  <listen-socket><port>10000</port></listen-socket>
+  <http-headers>
+    <header name="Access-Control-Allow-Origin" value="*" />
+  </http-headers>
+  <paths>
+    <basedir>/usr/share/icecast2</basedir>
+    <logdir>/app/logs</logdir>
+    <webroot>/usr/share/icecast2/web</webroot>
+    <adminroot>/usr/share/icecast2/admin</adminroot>
+    <alias source="/" dest="/status.xsl"/>
+  </paths>
+  <security><chroot>0</chroot></security>
+</icecast>
