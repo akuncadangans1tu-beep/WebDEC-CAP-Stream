@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """BMKG -> HLS live stream di branch 'live' (TIDAK RESMI).
-Poll gempa + CAP nowcast SELURUH wilayah Indonesia, bangun segmen audio
-(nada SAME + suara TTS), geser playlist live, tulis meta.json untuk player.
+Jendela 60 menit supaya stream tidak putus walau cron Actions delay.
 """
 import asyncio, json, math, os, shutil, struct, subprocess, tempfile, time, wave
 import xml.etree.ElementTree as ET
 import requests
 import edge_tts
 
-SR = 48000; SEG = 6; WINDOW = 150; VOICE = "id-ID-GadisNeural"
+SR = 48000; SEG = 6; WINDOW = 600; VOICE = "id-ID-GadisNeural"
 LIVE = "live"
 UA = {"User-Agent": "bmkg-hls-bot/1.0 (unofficial hobby relay)"}
 
