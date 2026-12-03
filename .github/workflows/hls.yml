@@ -14,11 +14,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Pasang ffmpeg (tidak bawaan di runner Ubuntu)
+      - name: Pasang ffmpeg
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-          ffmpeg -version | head -1
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -32,12 +31,14 @@ jobs:
             git -C live remote add origin "$URL"
           }
       - run: python gen_hls.py
-      - name: Sediakan index.html supaya root Pages tidak 404
+      - name: Sediakan index.html
         run: cp player.html live/index.html
-      - name: Push branch live
+      - name: Push branch live (retry)
         run: |
           cd live
           git add -A
           git -c user.name=bmkg-bot -c user.email=bot@users.noreply.github.com \
             commit -q -m "live $(date -u +%FT%TZ)" || echo "tidak ada perubahan"
-          git push -q origin live
+          for i in 1 2 3; do
+            git push -q origin live && break || { git pull --rebase -q origin live || true; sleep 3; }
+          done
