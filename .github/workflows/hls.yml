@@ -14,6 +14,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Pasang ffmpeg (tidak bawaan di runner Ubuntu)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -version | head -1
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
