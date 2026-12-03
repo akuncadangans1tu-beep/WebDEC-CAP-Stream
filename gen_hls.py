@@ -3,7 +3,7 @@
 Dijalankan GitHub Actions tiap 5 menit: poll BMKG, bangun segmen audio
 (nada SAME + suara TTS), geser playlist live. Tanpa server, tanpa kartu.
 """
-import asyncio, json, math, os, shutil, struct, subprocess, tempfile, time
+import asyncio, json, math, os, shutil, struct, subprocess, tempfile, time, wave
 import xml.etree.ElementTree as ET
 import requests
 import edge_tts
@@ -64,12 +64,17 @@ def fetch_new(seen, first):
     try:
         g = requests.get("https://data.bmkg.go.id/DataMKG/TEWS/autogempa.json",
                          headers=UA, timeout=20).json()["Infogempa"]["gempa"]
-        key = "g:" + g["Tanggal"] + g["Jam"] + g["Coordinates"] + g["Magnitudo"]
-        pot = g.get("Potensi", "")
+        # BMKG pernah rename key: Magnitude (baru) / Magnitudo (lama). Toleran keduanya.
+        mag = g.get("Magnitude") or g.get("Magnitudo") or "?"
+        tgl = g.get("Tanggal", ""); jam = g.get("Jam", ""); coord = g.get("Coordinates", "")
+        wilayah = g.get("Wilayah", ""); dalam = g.get("Kedalaman", ""); pot = g.get("Potensi", "")
+        if not tgl:
+            raise ValueError("feed gempa tanpa Tanggal: " + str(list(g.keys())))
+        key = "g:" + tgl + jam + coord + mag
         eee = "TSW" if ("tsunami" in pot.lower() and "tidak" not in pot.lower()) else "EQW"
         text = (f"Peringatan gempa, siaran tidak resmi berbasis data B M K G. "
-                f"Magnitudo {g['Magnitudo']}, {g['Tanggal']} pukul {g['Jam']} Waktu Indonesia Barat. "
-                f"Pusat gempa di {g['Wilayah']}, kedalaman {g['Kedalaman']}. {pot}")
+                f"Magnitudo {mag}, {tgl} pukul {jam} Waktu Indonesia Barat. "
+                f"Pusat gempa di {wilayah}, kedalaman {dalam}. {pot}")
         if key not in seen:
             seen.add(key)
             if not first: items.append((text, eee, 30))
@@ -122,7 +127,6 @@ def main():
         pcm = build_alert(text, eee, mins)
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
             wav = f.name
-        import wave
         with wave.open(wav, "wb") as w:
             w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(pcm)
         subprocess.run(["ffmpeg", "-v", "error", "-i", wav, "-c:a", "aac", "-b:a", "32k",
