@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """BMKG -> HLS live stream di branch 'live' (TIDAK RESMI).
-Dijalankan GitHub Actions tiap 5 menit: poll BMKG, bangun segmen audio
-(nada SAME + suara TTS), geser playlist live. Tanpa server, tanpa kartu.
+Poll gempa + CAP nowcast SELURUH wilayah Indonesia, bangun segmen audio
+(nada SAME + suara TTS), geser playlist live, tulis meta.json untuk player.
 """
 import asyncio, json, math, os, shutil, struct, subprocess, tempfile, time, wave
 import xml.etree.ElementTree as ET
@@ -64,7 +64,6 @@ def fetch_new(seen, first):
     try:
         g = requests.get("https://data.bmkg.go.id/DataMKG/TEWS/autogempa.json",
                          headers=UA, timeout=20).json()["Infogempa"]["gempa"]
-        # BMKG pernah rename key: Magnitude (baru) / Magnitudo (lama). Toleran keduanya.
         mag = g.get("Magnitude") or g.get("Magnitudo") or "?"
         tgl = g.get("Tanggal", ""); jam = g.get("Jam", ""); coord = g.get("Coordinates", "")
         wilayah = g.get("Wilayah", ""); dalam = g.get("Kedalaman", ""); pot = g.get("Potensi", "")
@@ -77,7 +76,9 @@ def fetch_new(seen, first):
                 f"Pusat gempa di {wilayah}, kedalaman {dalam}. {pot}")
         if key not in seen:
             seen.add(key)
-            if not first: items.append((text, eee, 30))
+            if not first:
+                items.append((text, eee, 30, {"headline": f"Gempa M {mag} — {wilayah}",
+                                              "areas": [wilayah], "kind": "gempa"}))
     except Exception as ex:
         print("gempa:", ex, flush=True)
     try:
@@ -85,22 +86,38 @@ def fetch_new(seen, first):
         root = ET.fromstring(r.content)
         loc = lambda t: t.split('}')[-1]
         alerts = [root] if loc(root.tag) == "alert" else [a for a in root.iter() if loc(a.tag) == "alert"]
+        groups = {}
         for a in alerts:
             def ft(node, name):
                 for c in node.iter():
                     if loc(c.tag) == name and c.text: return c.text.strip()
                 return ""
             ident = ft(a, "identifier") or ft(a, "sent") + ft(a, "headline")
-            info = next((c for c in a.iter() if loc(c.tag) == "info"), a)
-            event = ft(info, "event").lower()
-            head, desc, ins = ft(info, "headline"), ft(info, "description"), ft(info, "instruction")
-            eee = "TSW" if "tsunami" in event + desc.lower() else ("EQW" if "gempa" in event else "SVR")
-            text = " ".join(("Peringatan dini, siaran tidak resmi berbasis data B M K G. " +
-                             " ".join(x for x in (head, desc, ins) if x)).split())[:700]
+            infos = [c for c in a.iter() if loc(c.tag) == "info"] or [a]
+            for info in infos:
+                event = ft(info, "event").lower()
+                head, desc, ins = ft(info, "headline"), ft(info, "description"), ft(info, "instruction")
+                areas = [c.text.strip() for c in info.iter()
+                         if loc(c.tag) == "areaDesc" and c.text]
+                eee = "TSW" if "tsunami" in event + desc.lower() else ("EQW" if "gempa" in event else "SVR")
+                g = groups.setdefault(ident, {"head": head, "desc": desc, "ins": ins,
+                                              "areas": [], "eee": eee})
+                g["areas"].extend(areas)
+                if eee == "TSW": g["eee"] = "TSW"
+                elif eee == "EQW" and g["eee"] != "TSW": g["eee"] = "EQW"
+        for ident, g in groups.items():
             key = "c:" + ident
-            if key not in seen:
-                seen.add(key)
-                if not first: items.append((text, eee, 60))
+            if key in seen: continue
+            seen.add(key)
+            if first: continue
+            areas = list(dict.fromkeys(g["areas"]))
+            shown = areas[:12]; extra = len(areas) - len(shown)
+            wil = ", ".join(shown) + (f", dan {extra} wilayah lain" if extra > 0 else "")
+            text = (f"Peringatan dini cuaca, siaran tidak resmi berbasis data B M K G. "
+                    f"{g['head']}. Wilayah terdampak: {wil}. {g['desc']} {g['ins']}")
+            text = " ".join(text.split())[:900]
+            items.append((text, g["eee"], 60, {"headline": g["head"] or "Peringatan dini cuaca",
+                                               "areas": areas, "kind": "cap"}))
     except Exception as ex:
         print("cap:", ex, flush=True)
     return items
@@ -112,6 +129,8 @@ def main():
     seenp = os.path.join(LIVE, "seen.json")
     first = not os.path.exists(seenp)
     seen = set(json.load(open(seenp))) if not first else set()
+    metap = os.path.join(LIVE, "meta.json")
+    meta = json.load(open(metap)) if os.path.exists(metap) else None
     items = fetch_new(seen, first)
 
     sil = silence_bytes()
@@ -123,7 +142,7 @@ def main():
         names.append(n)
     state["total"] += elapsed
 
-    for text, eee, mins in items:
+    for text, eee, mins, m in items:
         pcm = build_alert(text, eee, mins)
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
             wav = f.name
@@ -141,6 +160,8 @@ def main():
             names.append(n)
         state["total"] += k
         os.remove(os.path.join(LIVE, "tmp.m3u8"))
+        meta = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "eee": eee, "text": text, **m}
         print("ALERT:", eee, text[:70], flush=True)
 
     segs = (state["segs"] + names)[-WINDOW:]
@@ -156,6 +177,7 @@ def main():
             f.write("#EXTINF:%d.0,\n%s\n" % (SEG, n))
     json.dump(state, open(sp, "w"))
     json.dump(sorted(seen), open(seenp, "w"))
+    if meta: json.dump(meta, open(metap, "w"), ensure_ascii=False)
     shutil.copy("player.html", os.path.join(LIVE, "player.html"))
     print("segmen baru:", len(names), "| window:", len(segs), flush=True)
 
