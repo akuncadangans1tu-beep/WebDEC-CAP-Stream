@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """BMKG -> HLS live stream di branch 'live' (TIDAK RESMI).
-Jendela 60 menit supaya stream tidak putus walau cron Actions delay.
+Jendela 60 menit + artefak QA untuk eas.tools:
+last-alert.mp3, last-voice.mp3, last-header.txt.
 """
 import asyncio, json, math, os, shutil, struct, subprocess, tempfile, time, wave
 import xml.etree.ElementTree as ET
@@ -52,11 +53,16 @@ def tts_pcm(text):
     os.unlink(mp3)
     return p.stdout
 
-def build_alert(text, eee, minutes=30):
+def pcm_to_mp3(pcm, out):
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "s16le", "-ar", str(SR),
+                    "-ac", "1", "-i", "pipe:0", "-c:a", "libmp3lame", "-b:a", "64k", out],
+                   input=pcm, check=True)
+
+def build_alert(voice_pcm, eee, minutes=30):
     h = afsk(same_header(eee, minutes)); e = afsk(b"NNNN")
     gap = b"\x00\x00" * SR
     return b"".join([h, gap, h, gap, h, gap, tone(1050, 8), b"\x00\x00" * (SR // 2),
-                     tts_pcm(text), gap, e, gap, e, gap, e])
+                     voice_pcm, gap, e, gap, e, gap, e])
 
 def fetch_new(seen, first):
     items = []
@@ -142,12 +148,17 @@ def main():
     state["total"] += elapsed
 
     for text, eee, mins, m in items:
-        pcm = build_alert(text, eee, mins)
+        voice = tts_pcm(text)
+        pcm = build_alert(voice, eee, mins)
+        hdr = same_header(eee, mins).decode()
+        open(os.path.join(LIVE, "last-header.txt"), "w").write(hdr + "\n")
+        pcm_to_mp3(voice, os.path.join(LIVE, "last-voice.mp3"))
+        pcm_to_mp3(pcm, os.path.join(LIVE, "last-alert.mp3"))
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
             wav = f.name
         with wave.open(wav, "wb") as w:
             w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(pcm)
-        subprocess.run(["ffmpeg", "-v", "error", "-i", wav, "-c:a", "aac", "-b:a", "32k",
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", wav, "-c:a", "aac", "-b:a", "32k",
                         "-f", "hls", "-hls_time", str(SEG), "-hls_list_size", "0",
                         "-hls_segment_filename", os.path.join(LIVE, "tmp_%03d.ts"),
                         os.path.join(LIVE, "tmp.m3u8")], check=True)
@@ -160,7 +171,7 @@ def main():
         state["total"] += k
         os.remove(os.path.join(LIVE, "tmp.m3u8"))
         meta = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "eee": eee, "text": text, **m}
+                "eee": eee, "text": text, "header": hdr, **m}
         print("ALERT:", eee, text[:70], flush=True)
 
     segs = (state["segs"] + names)[-WINDOW:]
