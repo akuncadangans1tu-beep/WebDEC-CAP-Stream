@@ -1,0 +1,36 @@
+name: bmkg-hls-live
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: bmkg-hls
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests edge-tts
+      - name: Siapkan branch live
+        run: |
+          URL="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}"
+          git clone --depth 1 --branch live "$URL" live || {
+            mkdir -p live
+            git -C live init -q -b live
+            git -C live remote add origin "$URL"
+          }
+      - run: python gen_hls.py
+      - name: Push branch live
+        run: |
+          cd live
+          git add -A
+          git -c user.name=bmkg-bot -c user.email=bot@users.noreply.github.com \
+            commit -q -m "live $(date -u +%FT%TZ)" || echo "tidak ada perubahan"
+          git push -q origin live
