@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""BMKG -> HLS live stream di branch 'live' (TIDAK RESMI).
+Dijalankan GitHub Actions tiap 5 menit: poll BMKG, bangun segmen audio
+(nada SAME + suara TTS), geser playlist live. Tanpa server, tanpa kartu.
+"""
+import asyncio, json, math, os, shutil, struct, subprocess, tempfile, time
+import xml.etree.ElementTree as ET
+import requests
+import edge_tts
+
+SR = 48000; SEG = 6; WINDOW = 150; VOICE = "id-ID-GadisNeural"
+LIVE = "live"
+UA = {"User-Agent": "bmkg-hls-bot/1.0 (unofficial hobby relay)"}
+
+def silence_bytes():
+    return subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+         "-t", str(SEG), "-c:a", "aac", "-b:a", "8k", "-f", "mpegts", "pipe:1"],
+        capture_output=True).stdout
+
+def tone(freq, secs, amp=0.5):
+    step = 2 * math.pi * freq / SR
+    return b"".join(struct.pack("<h", int(amp * 32767 * math.sin(i * step)))
+                    for i in range(int(secs * SR)))
+
+def afsk(data, amp=0.6):
+    bit = 1.0 / 520.83
+    out = bytearray(); phase = 0.0; nbit = 0
+    for byte in b"\xab" * 16 + data:
+        for i in range(8):
+            f = 2083.3 if (byte >> i) & 1 else 1562.5
+            n = round((nbit + 1) * bit * SR) - round(nbit * bit * SR)
+            nbit += 1
+            step = 2 * math.pi * f / SR
+            for _ in range(n):
+                out += struct.pack("<h", int(amp * 32767 * math.sin(phase)))
+                phase += step
+    return bytes(out)
+
+def same_header(eee, minutes=30):
+    g = time.gmtime()
+    jhhmm = f"{g.tm_yday:03d}{g.tm_hour:02d}{g.tm_min:02d}"
+    tttt = f"{(minutes // 15) * 15:04d}"
+    return f"ZCZC-CIV-{eee}-000000+{tttt}-{jhhmm}-BMKGID01-".encode()
+
+def tts_pcm(text):
+    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
+        mp3 = f.name
+    asyncio.run(edge_tts.Communicate(text, VOICE).save(mp3))
+    p = subprocess.run(["ffmpeg", "-v", "error", "-i", mp3,
+                        "-f", "s16le", "-ar", str(SR), "-ac", "1", "pipe:1"],
+                       capture_output=True)
+    os.unlink(mp3)
+    return p.stdout
+
+def build_alert(text, eee, minutes=30):
+    h = afsk(same_header(eee, minutes)); e = afsk(b"NNNN")
+    gap = b"\x00\x00" * SR
+    return b"".join([h, gap, h, gap, h, gap, tone(1050, 8), b"\x00\x00" * (SR // 2),
+                     tts_pcm(text), gap, e, gap, e, gap, e])
+
+def fetch_new(seen, first):
+    items = []
+    try:
+        g = requests.get("https://data.bmkg.go.id/DataMKG/TEWS/autogempa.json",
+                         headers=UA, timeout=20).json()["Infogempa"]["gempa"]
+        key = "g:" + g["Tanggal"] + g["Jam"] + g["Coordinates"] + g["Magnitudo"]
+        pot = g.get("Potensi", "")
+        eee = "TSW" if ("tsunami" in pot.lower() and "tidak" not in pot.lower()) else "EQW"
+        text = (f"Peringatan gempa, siaran tidak resmi berbasis data B M K G. "
+                f"Magnitudo {g['Magnitudo']}, {g['Tanggal']} pukul {g['Jam']} Waktu Indonesia Barat. "
+                f"Pusat gempa di {g['Wilayah']}, kedalaman {g['Kedalaman']}. {pot}")
+        if key not in seen:
+            seen.add(key)
+            if not first: items.append((text, eee, 30))
+    except Exception as ex:
+        print("gempa:", ex, flush=True)
+    try:
+        r = requests.get("https://www.bmkg.go.id/alerts/nowcast/id", headers=UA, timeout=20)
+        root = ET.fromstring(r.content)
+        loc = lambda t: t.split('}')[-1]
+        alerts = [root] if loc(root.tag) == "alert" else [a for a in root.iter() if loc(a.tag) == "alert"]
+        for a in alerts:
+            def ft(node, name):
+                for c in node.iter():
+                    if loc(c.tag) == name and c.text: return c.text.strip()
+                return ""
+            ident = ft(a, "identifier") or ft(a, "sent") + ft(a, "headline")
+            info = next((c for c in a.iter() if loc(c.tag) == "info"), a)
+            event = ft(info, "event").lower()
+            head, desc, ins = ft(info, "headline"), ft(info, "description"), ft(info, "instruction")
+            eee = "TSW" if "tsunami" in event + desc.lower() else ("EQW" if "gempa" in event else "SVR")
+            text = " ".join(("Peringatan dini, siaran tidak resmi berbasis data B M K G. " +
+                             " ".join(x for x in (head, desc, ins) if x)).split())[:700]
+            key = "c:" + ident
+            if key not in seen:
+                seen.add(key)
+                if not first: items.append((text, eee, 60))
+    except Exception as ex:
+        print("cap:", ex, flush=True)
+    return items
+
+def main():
+    os.makedirs(LIVE, exist_ok=True)
+    sp = os.path.join(LIVE, "state.json")
+    state = json.load(open(sp)) if os.path.exists(sp) else {"total": 0, "last": time.time(), "segs": []}
+    seenp = os.path.join(LIVE, "seen.json")
+    first = not os.path.exists(seenp)
+    seen = set(json.load(open(seenp))) if not first else set()
+    items = fetch_new(seen, first)
+
+    sil = silence_bytes()
+    names = []
+    elapsed = max(1, min(WINDOW, int((time.time() - state["last"]) / SEG)))
+    for i in range(elapsed):
+        n = f"s{state['total'] + i:08d}.ts"
+        open(os.path.join(LIVE, n), "wb").write(sil)
+        names.append(n)
+    state["total"] += elapsed
+
+    for text, eee, mins in items:
+        pcm = build_alert(text, eee, mins)
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            wav = f.name
+        import wave
+        with wave.open(wav, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(pcm)
+        subprocess.run(["ffmpeg", "-v", "error", "-i", wav, "-c:a", "aac", "-b:a", "32k",
+                        "-f", "hls", "-hls_time", str(SEG), "-hls_list_size", "0",
+                        "-hls_segment_filename", os.path.join(LIVE, "tmp_%03d.ts"),
+                        os.path.join(LIVE, "tmp.m3u8")], check=True)
+        os.unlink(wav)
+        k = sum(1 for line in open(os.path.join(LIVE, "tmp.m3u8")) if line.startswith("tmp_"))
+        for j in range(k):
+            n = f"s{state['total'] + j:08d}.ts"
+            os.rename(os.path.join(LIVE, f"tmp_{j:03d}.ts"), os.path.join(LIVE, n))
+            names.append(n)
+        state["total"] += k
+        os.remove(os.path.join(LIVE, "tmp.m3u8"))
+        print("ALERT:", eee, text[:70], flush=True)
+
+    segs = (state["segs"] + names)[-WINDOW:]
+    for old in state["segs"]:
+        if old not in segs:
+            p = os.path.join(LIVE, old)
+            if os.path.exists(p): os.remove(p)
+    state["segs"] = segs; state["last"] = time.time()
+    first_seq = state["total"] - len(segs)
+    with open(os.path.join(LIVE, "stream.m3u8"), "w") as f:
+        f.write("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:%d\n" % (SEG, first_seq))
+        for n in segs:
+            f.write("#EXTINF:%d.0,\n%s\n" % (SEG, n))
+    json.dump(state, open(sp, "w"))
+    json.dump(sorted(seen), open(seenp, "w"))
+    shutil.copy("player.html", os.path.join(LIVE, "player.html"))
+    print("segmen baru:", len(names), "| window:", len(segs), flush=True)
+
+if __name__ == "__main__":
+    main()
